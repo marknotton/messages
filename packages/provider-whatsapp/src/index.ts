@@ -169,6 +169,8 @@ export function createWhatsAppProvider({ dataDir, keyFile, logger, mediaMaxBytes
     disconnect: async () => {
       closing = true
       clearTimeout(timer)
+      // A manual reconnect gets the full number of QR rounds again
+      attempt = 0
       sock?.end(undefined)
       setStatus('stopped')
     },
