@@ -10,6 +10,8 @@ COPY apps/worker/package.json apps/worker/
 RUN npm ci
 COPY . .
 RUN npm run build && npm prune --omit=dev
+# Some hosts (NAS shares) create files nobody else can read, and the app runs as a different user
+RUN chmod -R a+rX /app
 
 FROM node:22-bookworm-slim
 WORKDIR /app
