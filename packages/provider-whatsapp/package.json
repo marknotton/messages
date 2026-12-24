@@ -1,0 +1,1 @@
+{"name":"@messages/provider-whatsapp","version":"0.0.0","private":true,"type":"module","exports":"./src/index.ts","dependencies":{"baileys":"7.3.0","pino":"^10.4.0"}}

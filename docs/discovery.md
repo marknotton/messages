@@ -1,6 +1,8 @@
 # Discovery: private WhatsApp service
 
-Status: **proposal, nothing built, nothing deployed.** Written 1 December 2026.
+Status: **plan agreed, stage 1 in progress.** Written 1 December 2026.
+
+> **Update 24 December 2026:** Baileys 7 is out of release candidate (7.3.0), so the RC caveats below are out of date. It also now ships a SQLite auth store, but that one is unencrypted, so we use our own (on `node:sqlite`).
 
 This is the discovery output for replacing WhatSync with a self-hosted service on the UGREEN DXP2800. It covers the brief's seven deliverables, answers the 14 open questions, and adds the follow-ups: an MCP server for ChatGPT/Claude, outbound events for Home Assistant, and a provider-agnostic layer so Beeper or SMS can slot in later.
 
