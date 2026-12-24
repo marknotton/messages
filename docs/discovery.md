@@ -1,6 +1,6 @@
 # Discovery: private WhatsApp service
 
-Status: **plan agreed, stage 1 in progress.** Written 1 December 2026.
+Status: **stages 1 to 8 built; see the README for what differs from this plan.** Written 1 December 2026.
 
 > **Update 24 December 2026:** Baileys 7 is out of release candidate (7.3.0), so the RC caveats below are out of date. It also now ships a SQLite auth store, but that one is unencrypted, so we use our own (on `node:sqlite`).
 

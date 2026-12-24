@@ -9,3 +9,4 @@ secrets/
 !.env.example
 .DS_Store
 *.tsbuildinfo
+backups/

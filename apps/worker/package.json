@@ -1,1 +1,1 @@
-{"name":"@messages/worker","version":"0.0.0","private":true,"type":"module","dependencies":{"pino":"^10.4.0","qrcode":"^1.5.4"}}
+{"name":"@messages/worker","version":"0.0.0","private":true,"type":"module","dependencies":{"pino":"^10.4.0"}}

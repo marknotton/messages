@@ -1,0 +1,80 @@
+x-app: &app
+  build: .
+  image: messages:local
+  restart: unless-stopped
+  user: "${PUID:-1000}:${PGID:-1000}"
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  # Holds the WhatsApp session. Listens on nothing
+  worker:
+    <<: *app
+    command: [node, --import, tsx, apps/worker/src/index.ts]
+    environment:
+      TZ: ${TZ:-Europe/London}
+      SENDING_ENABLED: ${SENDING_ENABLED:-false}
+      KEEP_DELETED: ${KEEP_DELETED:-true}
+      MEDIA_MAX_MB: ${MEDIA_MAX_MB:-25}
+      DATA_DIR: /data
+      AUTH_KEY_FILE: /secrets/auth_key
+    volumes:
+      - ./data/auth:/data/auth
+      - ./data/db:/data/db
+      - ./data/media:/data/media
+      - ./data/spool:/data/spool
+      - ./secrets/auth_key:/secrets/auth_key:ro
+
+  # REST API and web UI. Never sees the WhatsApp session
+  api:
+    <<: *app
+    command: [node, --import, tsx, apps/api/src/index.ts]
+    environment:
+      TZ: ${TZ:-Europe/London}
+      SENDING_ENABLED: ${SENDING_ENABLED:-false}
+      SEND_HOURLY_LIMIT: ${SEND_HOURLY_LIMIT:-10}
+      API_HOST: 0.0.0.0
+      DATA_DIR: /data
+      BACKUP_DIR: /backups
+      ADMIN_PASSWORD_FILE: /secrets/admin_password
+      BACKUP_PASSPHRASE_FILE: /secrets/backup_passphrase
+    ports: ["${BIND_IP:-0.0.0.0}:8787:8787"]
+    volumes:
+      - ./data/db:/data/db
+      - ./data/media:/data/media
+      - ./data/spool:/data/spool
+      - ./backups:/backups
+      - ./secrets/admin_password:/secrets/admin_password:ro
+      - ./secrets/backup_passphrase:/secrets/backup_passphrase:ro
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8787/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 30s
+
+  # For Claude.ai and ChatGPT: docker compose --profile remote up -d
+  mcp:
+    <<: *app
+    profiles: [remote]
+    command: [node, --import, tsx, apps/mcp/src/http.ts]
+    environment:
+      TZ: ${TZ:-Europe/London}
+      MCP_HOST: 0.0.0.0
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
+      MESSAGES_URL: http://api:8787
+      DATA_DIR: /data
+      ADMIN_PASSWORD_FILE: /secrets/admin_password
+    volumes:
+      - ./data/db:/data/db
+      - ./secrets/admin_password:/secrets/admin_password:ro
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: [remote]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CF_TUNNEL_TOKEN:-}

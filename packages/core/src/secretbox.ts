@@ -24,7 +24,11 @@ export function loadKey(path: string, { create }: { create: boolean }): Buffer {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     writeFileSync(path, randomBytes(32).toString('base64'), { mode: 0o600, flag: 'wx' })
   }
-  chmodSync(path, 0o600)
+  try {
+    chmodSync(path, 0o600)
+  } catch {
+    // Read-only mount or owned by someone else, the host's permissions apply
+  }
   const key = Buffer.from(readFileSync(path, 'utf8').trim(), 'base64')
   if (key.length !== 32) throw new Error(`Encryption key at ${path} is not 32 bytes of base64`)
   return key

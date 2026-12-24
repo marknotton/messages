@@ -1,72 +1,134 @@
 import { join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import pino from 'pino'
-import { createWhatsAppProvider } from '@messages/provider-whatsapp'
-import { startStatusPage, type PageState } from './status-page.ts'
+import {
+  all, audit, checkPolicy, createArchive, emit, openDb, run, setState, type ProviderStatus
+} from '@messages/core'
+import { createWhatsAppProvider, importSpool } from '@messages/provider-whatsapp'
 
 process.umask(0o077)
 
 const root = resolve(import.meta.dirname, '../../..')
 const dataDir = process.env.DATA_DIR ?? join(root, 'data')
 const keyFile = process.env.AUTH_KEY_FILE ?? join(root, 'secrets', 'auth_key')
-const port = Number(process.env.STATUS_PORT ?? 8788)
-const command = process.argv[2]
 
 const log = pino({ base: undefined })
 // Baileys can log payloads at lower levels, keep it quiet
 const libraryLog = pino({ level: process.env.BAILEYS_LOG_LEVEL ?? 'silent' })
 
-const state: PageState = {
-  status: 'starting',
-  detail: '',
-  qr: null,
-  live: 0,
-  history: { chats: 0, contacts: 0, messages: 0, progress: null }
+const db = openDb(join(dataDir, 'db', 'messages.db'))
+
+// Held for the life of the process and released by the OS if it dies.
+// Two workers on one session would knock each other off
+const lock = new DatabaseSync(join(dataDir, 'db', 'worker.lock'))
+try {
+  lock.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE')
+} catch {
+  log.error('another worker is already running')
+  process.exit(1)
 }
 
-// Taken first so nothing touches the session while another worker is running
-await startStatusPage(port, state).catch((error) => {
-  log.error(error.code === 'EADDRINUSE' ? `Port ${port} is busy, is the worker already running?` : error.message)
-  process.exit(1)
+const provider = createWhatsAppProvider({
+  dataDir,
+  keyFile,
+  logger: libraryLog,
+  mediaMaxBytes: Number(process.env.MEDIA_MAX_MB ?? 25) * 1_000_000
+})
+const archive = createArchive(db, provider.id)
+
+const linkIds = async () => {
+  const pairs = await provider.resolveIds(archive.unlinkedLids())
+  for (const [lid, phone] of pairs) archive.link(lid, phone)
+}
+
+let linkTimer: NodeJS.Timeout | undefined
+const linkSoon = () => {
+  clearTimeout(linkTimer)
+  linkTimer = setTimeout(() => linkIds().catch((error) => log.error(error.message)), 3000)
+}
+
+provider.on('self', (ids) => archive.setSelf(ids))
+
+provider.on('changes', (changes) => {
+  try {
+    archive.apply(changes)
+  } catch (error) {
+    // One bad change shouldn't lose the rest of the batch
+    log.error({ error: (error as Error).message }, 'batch failed, retrying one at a time')
+    for (const change of changes) {
+      try {
+        archive.apply([change])
+      } catch (single) {
+        log.error({ kind: change.kind, error: (single as Error).message }, 'change skipped')
+      }
+    }
+  }
+  setState(db, 'last_sync_at', String(Date.now()))
+  linkSoon()
 })
 
-const provider = createWhatsAppProvider({ dataDir, keyFile, logger: libraryLog })
-
-if (command === '--reset') {
-  provider.reset()
-  log.info('Stored session deleted. Also remove the device on your phone if it is still listed.')
-  process.exit(0)
-}
-
-provider.on('status', async (status, detail) => {
-  state.status = status
-  state.detail = detail ?? ''
+provider.on('status', (status: ProviderStatus, detail = '') => {
+  setState(db, 'status', status)
+  setState(db, 'detail', detail)
+  if (status !== 'pairing') setState(db, 'qr', '')
+  emit(db, status === 'needs_pairing' ? 'connection.needs_pairing' : 'connection.status', { status, detail })
   log.info({ status, detail }, 'status')
-
-  if (status === 'connected' && command === '--logout') {
-    await provider.logout()
-    log.info('Unlinked and session deleted')
-    process.exit(0)
-  }
 })
 
 provider.on('qr', (qr) => {
-  state.qr = qr
-  log.info(`Scan the QR at http://127.0.0.1:${port}`)
+  setState(db, 'qr', qr)
+  log.info('QR ready, open the web UI to scan it')
 })
 
-// Metadata only, never message bodies
-provider.on('message', (message) => {
-  state.live += 1
-  log.info({ id: message.id, type: message.type, fromMe: message.fromMe, selfChat: message.isSelfChat }, 'message')
-})
+// Anything left mid-send when the process died may or may not have gone. Never retry it blindly
+run(db, "UPDATE outbox SET state = 'failed', error = 'interrupted, check your phone before retrying' WHERE state = 'sending'")
 
-provider.on('history', (batch) => {
-  state.history.chats += batch.chats
-  state.history.contacts += batch.contacts
-  state.history.messages += batch.messages
-  state.history.progress = batch.progress
-  log.info(batch, 'history')
-})
+let busy = false
+const sendApproved = async () => {
+  // "Send" shouldn't mean "send whenever we next get online", days later
+  run(db, "UPDATE outbox SET state = 'failed', error = 'not connected in time, draft it again' WHERE state = 'approved' AND confirmed_at < ?",
+    Date.now() - 10 * 60_000)
+  if (busy || provider.status() !== 'connected') return
+  busy = true
+  try {
+    for (const send of all<{ id: number, conversation_id: number, body: string, requested_by: string }>(db,
+      "SELECT * FROM outbox WHERE state = 'approved' ORDER BY id")) {
+      try {
+        // Settings may have changed since it was confirmed
+        const conversation = checkPolicy(db, send.conversation_id)
+        const messageId = provider.newMessageId()
+        run(db, "UPDATE outbox SET state = 'sending', provider_msg_id = ? WHERE id = ?", messageId, send.id)
+        await provider.sendText(conversation.chatId, send.body, messageId)
+        run(db, "UPDATE outbox SET state = 'sent', sent_at = ? WHERE id = ?", Date.now(), send.id)
+        audit(db, send.requested_by, 'send.sent', `send:${send.id}`)
+        emit(db, 'send.completed', { sendId: send.id, state: 'sent' })
+      } catch (error) {
+        run(db, "UPDATE outbox SET state = 'failed', error = ? WHERE id = ?", (error as Error).message, send.id)
+        audit(db, send.requested_by, 'send.failed', `send:${send.id}`, 'error')
+        emit(db, 'send.completed', { sendId: send.id, state: 'failed' })
+      }
+    }
+  } finally {
+    busy = false
+  }
+}
+
+const runCommands = async () => {
+  for (const command of all<{ id: number, name: string }>(db, 'SELECT id, name FROM commands ORDER BY id')) {
+    run(db, 'DELETE FROM commands WHERE id = ?', command.id)
+    if (command.name === 'reconnect') {
+      await provider.disconnect()
+      await provider.connect()
+    }
+    if (command.name === 'logout') await provider.logout()
+  }
+}
+
+// The API only talks to the worker through the database
+setInterval(() => {
+  setState(db, 'heartbeat', String(Date.now()))
+  runCommands().then(sendApproved).catch((error) => log.error(error.message))
+}, 1000)
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, async () => {
@@ -75,4 +137,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   })
 }
 
+const imported = importSpool(dataDir, keyFile, archive.apply)
+if (imported) log.info(imported, 'imported stage 1 spool')
 await provider.connect()
+await linkIds()
