@@ -1,0 +1,13 @@
+@import 'tailwindcss';
+
+@layer base {
+  input, select, textarea {
+    @apply rounded border border-zinc-300 dark:border-zinc-700 bg-transparent px-2 py-1;
+  }
+  button {
+    @apply cursor-pointer rounded border border-zinc-300 dark:border-zinc-700 px-3 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40;
+  }
+  h2 {
+    @apply mt-8 mb-2 text-lg font-semibold;
+  }
+}

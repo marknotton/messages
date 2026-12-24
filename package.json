@@ -1,0 +1,32 @@
+{
+  "name": "messages",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "start": "node scripts/start.mjs",
+    "worker": "tsx apps/worker/src/index.ts",
+    "api": "tsx apps/api/src/index.ts",
+    "mcp": "tsx apps/mcp/src/stdio.ts",
+    "mcp:http": "tsx apps/mcp/src/http.ts",
+    "backup": "tsx apps/api/src/cli.ts backup",
+    "restore": "tsx apps/api/src/cli.ts restore",
+    "build": "npm run build -w apps/web",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p apps/web",
+    "test": "node --import tsx --test \"packages/*/src/**/*.test.ts\" \"apps/*/src/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/qrcode": "^1.5.6",
+    "typescript": "^7.1.2"
+  },
+  "dependencies": {
+    "tsx": "^4.23.16"
+  }
+}
